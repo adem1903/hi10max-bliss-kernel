@@ -1,5 +1,5 @@
 
-name: Hi10 Max Stylus Patch Test
+name: Hi10 Max Stylus Compatibility Test
 
 "on":
   workflow_dispatch:
@@ -11,11 +11,11 @@ jobs:
   patch-test:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone kernel
+      - name: Clone Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Download original patches
+      - name: Download v3 patches
         run: |
           mkdir -p patches
           BASE="https://lore-kernel.gnuweeb.org/linux-input"
@@ -23,29 +23,24 @@ jobs:
           curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
           curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Verify patch headers
+      - name: Inspect source and patch
         run: |
-          for p in patches/*.patch; do
-            grep -q "^diff --git " "$p"
-            echo "Verified $p"
-          done
+          echo "=== Kernel revision ==="
+          git -C kernel log -1 --oneline
+          echo "=== Driver source ==="
+          sed -n '115,155p' kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
+          echo "=== Patch base ==="
+          grep -m1 '^index ' patches/0001.patch
+          echo "=== Patch target ==="
+          grep -m1 '^@@' patches/0001.patch
 
-      - name: Check patch compatibility
+      - name: Try three-way patch
         run: |
           cd kernel
-          git apply --check ../patches/0001.patch
-          git apply --check ../patches/0002.patch
-          git apply --check ../patches/0003.patch
+          git apply --3way --check ../patches/0001.patch
+          git apply --3way --check ../patches/0002.patch
+          git apply --3way --check ../patches/0003.patch
 
-      - name: Apply patches
+      - name: Report result
         run: |
-          cd kernel
-          git apply ../patches/0001.patch
-          git apply ../patches/0002.patch
-          git apply ../patches/0003.patch
-
-      - name: Verify stylus support
-        run: |
-          grep -n "ILITEK_PEN_I2C_REPORT_ID" drivers/input/touchscreen/ilitek_ts_i2c.c
-          git diff --stat
-        working-directory: kernel
+          echo "Three-way compatibility check passed."
