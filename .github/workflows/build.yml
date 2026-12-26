@@ -10,70 +10,64 @@ permissions:
 jobs:
   patch-test:
     runs-on: ubuntu-latest
-
     steps:
       - name: Clone Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Download official patches
+      - name: Download patches
         run: |
           mkdir -p patches
-          for id in 16102 16113 16114; do
-            curl -fL "https://lkml.iu.edu/2607.2/${id}.html" -o "patches/${id}.html"
-          done
+          curl -fL https://lkml.iu.edu/2607.2/16102.html -o patches/1.html
+          curl -fL https://lkml.iu.edu/2607.2/16113.html -o patches/2.html
+          curl -fL https://lkml.iu.edu/2607.2/16114.html -o patches/3.html
 
-      - name: Extract patch files
+      - name: Extract patch text
         run: |
           python3 -m pip install beautifulsoup4
           python3 - <<'PY'
           from pathlib import Path
           from bs4 import BeautifulSoup
+          import re
 
-          for n in ("16102", "16113", "16114"):
-              soup = BeautifulSoup(
-                  Path(f"patches/{n}.html").read_text(),
-                  "html.parser"
-              )
+          for i in range(1, 4):
+              raw = Path(f"patches/{i}.html").read_text()
+              soup = BeautifulSoup(raw, "html.parser")
 
-              candidates = [
-                  block.get_text()
-                  for block in soup.find_all("pre")
-              ]
+              for br in soup.find_all("br"):
+                  br.replace_with("\n")
 
-              if not candidates:
-                  raise SystemExit(f"{n}: Kod blogu bulunamadi")
-
-              raw = max(candidates, key=len)
-              start = raw.find("diff --git ")
+              text = soup.get_text()
+              start = text.find("diff --git ")
 
               if start < 0:
-                  raise SystemExit(f"{n}: diff basligi bulunamadi")
+                  raise SystemExit(f"Yama {i}: diff bulunamadi")
 
-              patch = raw[start:].strip() + "\n"
+              patch = text[start:]
+              patch = re.split(r"\n-- \n", patch)[0]
 
-              if "index " not in patch or "--- a/" not in patch:
-                  raise SystemExit(f"{n}: Gecersiz patch formati")
-
-              Path(f"patches/{n}.patch").write_text(patch)
-              print(f"Yama hazir: {n}")
+              Path(f"patches/{i}.patch").write_text(
+                  patch.strip() + "\n"
+              )
+              print(f"Yama {i} cikartildi")
           PY
 
-      - name: Check patch compatibility
+      - name: Check patches
         run: |
           cd kernel
-          git apply --check ../patches/16102.patch
-          git apply --check ../patches/16113.patch
-          git apply --check ../patches/16114.patch
+          git apply --check ../patches/1.patch
+          git apply --check ../patches/2.patch
+          git apply --check ../patches/3.patch
 
       - name: Apply patches
         run: |
           cd kernel
-          git apply ../patches/16102.patch
-          git apply ../patches/16113.patch
-          git apply ../patches/16114.patch
+          git apply ../patches/1.patch
+          git apply ../patches/2.patch
+          git apply ../patches/3.patch
 
-      - name: Verify stylus support
+      - name: Verify stylus
         run: |
-          grep -n -i "pen" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
-          git -C kernel diff --stat
+          grep -n "ILITEK_PEN_I2C_REPORT_ID" drivers/input/touchscreen/ilitek_ts_i2c.c
+          git diff --stat
+        working-directory: kernel
