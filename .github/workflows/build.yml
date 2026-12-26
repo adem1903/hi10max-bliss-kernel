@@ -11,50 +11,40 @@ jobs:
   patch-test:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone Zenith kernel
+      - name: Clone kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Download patches
+      - name: Download official v3 patch series
         run: |
           mkdir patches
-          for id in 1901 1903 1904; do
-            curl -fL "https://lists.openwall.net/linux-kernel/2026/07/23/$id" -o "patches/$id.html"
-          done
+          BASE="https://lore.kernel.org/linux-input"
+          curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
+          curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
+          curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Extract patch files
+      - name: Verify patch files
         run: |
-          python3 -m pip install beautifulsoup4
-          python3 - <<'PY'
-          from bs4 import BeautifulSoup
-          from pathlib import Path
-
-          for num in ("1901", "1903", "1904"):
-              html = Path(f"patches/{num}.html").read_text()
-              soup = BeautifulSoup(html, "html.parser")
-              text = soup.get_text("\n")
-              start = text.find("diff --git ")
-              if start < 0:
-                  raise SystemExit(f"Patch {num}: diff bulunamadi")
-              patch = text[start:]
-              Path(f"patches/{num}.patch").write_text(patch)
-          PY
+          for p in patches/*.patch; do
+            grep -q "diff --git" "$p"
+            echo "Verified: $p"
+          done
 
       - name: Check patch compatibility
         run: |
           cd kernel
-          git apply --check ../patches/1901.patch
-          git apply --check ../patches/1903.patch
-          git apply --check ../patches/1904.patch
+          git apply --check ../patches/0001.patch
+          git apply --check ../patches/0002.patch
+          git apply --check ../patches/0003.patch
 
       - name: Apply patches
         run: |
           cd kernel
-          git apply ../patches/1901.patch
-          git apply ../patches/1903.patch
-          git apply ../patches/1904.patch
+          git apply ../patches/0001.patch
+          git apply ../patches/0002.patch
+          git apply ../patches/0003.patch
 
-      - name: Verify stylus
+      - name: Verify stylus support
         run: |
           grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
           git -C kernel diff --stat
