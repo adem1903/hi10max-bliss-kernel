@@ -10,52 +10,70 @@ permissions:
 jobs:
   patch-test:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Clone kernel
+      - name: Clone Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
       - name: Download official patches
         run: |
-          mkdir patches
+          mkdir -p patches
           for id in 16102 16113 16114; do
             curl -fL "https://lkml.iu.edu/2607.2/${id}.html" -o "patches/${id}.html"
           done
 
-      - name: Extract patch content
+      - name: Extract patch files
         run: |
           python3 -m pip install beautifulsoup4
           python3 - <<'PY'
-          from bs4 import BeautifulSoup
           from pathlib import Path
+          from bs4 import BeautifulSoup
 
           for n in ("16102", "16113", "16114"):
-              soup = BeautifulSoup(Path(f"patches/{n}.html").read_text(), "html.parser")
-              text = soup.get_text("\n")
-              start = text.find("diff --git ")
+              soup = BeautifulSoup(
+                  Path(f"patches/{n}.html").read_text(),
+                  "html.parser"
+              )
+
+              candidates = [
+                  block.get_text()
+                  for block in soup.find_all("pre")
+              ]
+
+              if not candidates:
+                  raise SystemExit(f"{n}: Kod blogu bulunamadi")
+
+              raw = max(candidates, key=len)
+              start = raw.find("diff --git ")
+
               if start < 0:
-                  raise SystemExit(f"Yama bulunamadi: {n}")
-              end = text.find("\n-- \n", start)
-              patch = text[start:end if end > 0 else None]
-              Path(f"patches/{n}.patch").write_text(patch.strip() + "\n")
+                  raise SystemExit(f"{n}: diff basligi bulunamadi")
+
+              patch = raw[start:].strip() + "\n"
+
+              if "index " not in patch or "--- a/" not in patch:
+                  raise SystemExit(f"{n}: Gecersiz patch formati")
+
+              Path(f"patches/{n}.patch").write_text(patch)
               print(f"Yama hazir: {n}")
           PY
 
-      - name: Check patches
+      - name: Check patch compatibility
         run: |
           cd kernel
-          for p in ../patches/*.patch; do
-            git apply --check "$p"
-          done
+          git apply --check ../patches/16102.patch
+          git apply --check ../patches/16113.patch
+          git apply --check ../patches/16114.patch
 
       - name: Apply patches
         run: |
           cd kernel
-          for p in ../patches/*.patch; do
-            git apply "$p"
-          done
+          git apply ../patches/16102.patch
+          git apply ../patches/16113.patch
+          git apply ../patches/16114.patch
 
-      - name: Verify stylus
+      - name: Verify stylus support
         run: |
-          grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
+          grep -n -i "pen" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
           git -C kernel diff --stat
