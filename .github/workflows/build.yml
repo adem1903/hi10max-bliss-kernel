@@ -1,5 +1,5 @@
 
-name: Find Hi10 Max Patch Base
+name: Hi10 Max Stylus Kernel Port
 
 "on":
   workflow_dispatch:
@@ -8,54 +8,55 @@ permissions:
   contents: read
 
 jobs:
-  find-base:
+  port:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone Zenith
+      - name: Clone Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Find upstream base
+      - name: Retrieve exact upstream base
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/torvalds/linux.git upstream
-          cd upstream
-          git fetch --filter=blob:none origin master
-          git log origin/master --format="%H" -- drivers/input/touchscreen/ilitek_ts_i2c.c > ../history.txt
-          cd ..
-          python3 - <<'PY'
-          import subprocess
-          from pathlib import Path
+          git -C upstream fetch --depth=1 origin 47ceab218c827cd5861bd1615763433a870a2d45
+          git -C upstream show 47ceab218c827cd5861bd1615763433a870a2d45:drivers/input/touchscreen/ilitek_ts_i2c.c > "$RUNNER_TEMP/base-driver.c"
 
-          target = "3de0fbf8d"
-          commits = Path("history.txt").read_text().splitlines()
+          HASH=$(git -C kernel hash-object "$RUNNER_TEMP/base-driver.c")
+          echo "Base driver hash: $HASH"
+          test "${HASH:0:9}" = "3de0fbf8d"
 
-          for i, commit in enumerate(commits):
-              r = subprocess.run(
-                  ["git", "-C", "upstream", "show",
-                   f"{commit}:drivers/input/touchscreen/ilitek_ts_i2c.c"],
-                  capture_output=True
-              )
-              if r.returncode:
-                  continue
+          git -C kernel hash-object -w "$RUNNER_TEMP/base-driver.c"
 
-              h = subprocess.run(
-                  ["git", "-C", "upstream", "hash-object", "--stdin"],
-                  input=r.stdout, capture_output=True
-              ).stdout.decode().strip()
+      - name: Download v3 patches
+        run: |
+          mkdir -p patches
+          BASE="https://lore-kernel.gnuweeb.org/linux-input"
+          curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
+          curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
+          curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-              if h.startswith(target):
-                  print("MATCHING COMMIT:", commit)
-                  Path("base-driver.c").write_bytes(r.stdout)
-                  Path("base-commit.txt").write_text(commit)
-                  break
-          else:
-              raise SystemExit("Matching source not found")
-          PY
+      - name: Verify patch series
+        run: |
+          for p in patches/*.patch; do
+            grep -q '^diff --git ' "$p"
+            echo "Verified: $p"
+          done
 
-      - name: Save comparison files
+      - name: Three-way apply patches
+        run: |
+          for p in patches/0001.patch patches/0002.patch patches/0003.patch; do
+            echo "Applying $p"
+            git -C kernel apply --3way --index "$p"
+          done
+
+      - name: Verify stylus implementation
+        run: |
+          grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
+          git -C kernel diff --cached --check
+          git -C kernel diff --cached --stat
+
+      - name: Upload patched driver
         uses: actions/upload-artifact@v4
         with:
-          name: driver-source-comparison
-          path: |
-            base-driver.c
-            base-commit.txt
+          name: hi10max-patched-driver
+          path: kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
