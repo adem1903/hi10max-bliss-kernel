@@ -1,5 +1,5 @@
 
-name: Hi10 Max Stylus Compatibility Test
+name: Hi10 Max Kernel Source Match
 
 "on":
   workflow_dispatch:
@@ -8,39 +8,61 @@ permissions:
   contents: read
 
 jobs:
-  patch-test:
+  source-match:
     runs-on: ubuntu-latest
     steps:
       - name: Clone Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Download v3 patches
+      - name: Download official stylus patch
         run: |
-          mkdir -p patches
-          BASE="https://lore-kernel.gnuweeb.org/linux-input"
-          curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
-          curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
-          curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
+          mkdir patches
+          curl -fL "https://lore.kernel.org/linux-input/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
 
-      - name: Inspect source and patch
+      - name: Identify exact driver version
         run: |
-          echo "=== Kernel revision ==="
-          git -C kernel log -1 --oneline
-          echo "=== Driver source ==="
-          sed -n '115,155p' kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
-          echo "=== Patch base ==="
+          echo "=== Zenith driver hash ==="
+          git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c
+          echo "=== Required upstream driver hash ==="
           grep -m1 '^index ' patches/0001.patch
-          echo "=== Patch target ==="
-          grep -m1 '^@@' patches/0001.patch
+          echo "=== Patch metadata ==="
+          sed -n '1,45p' patches/0001.patch
 
-      - name: Try three-way patch
+      - name: Find matching file in upstream Linux
         run: |
-          cd kernel
-          git apply --3way --check ../patches/0001.patch
-          git apply --3way --check ../patches/0002.patch
-          git apply --3way --check ../patches/0003.patch
+          git clone --filter=blob:none --no-checkout https://github.com/torvalds/linux.git upstream
+          cd upstream
+          git fetch --filter=blob:none origin master
+          git log origin/master --all --format="%H" -- drivers/input/touchscreen/ilitek_ts_i2c.c > ../commits.txt
+          cd ..
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
 
-      - name: Report result
+          target = "3de0fbf8d"
+          commits = Path("commits.txt").read_text().splitlines()
+
+          for commit in commits:
+              result = subprocess.run(
+                  ["git", "-C", "upstream", "show",
+                   f"{commit}:drivers/input/touchscreen/ilitek_ts_i2c.c"],
+                  capture_output=True
+              )
+              if result.returncode:
+                  continue
+              actual = subprocess.run(
+                  ["git", "-C", "upstream", "hash-object", "--stdin"],
+                  input=result.stdout, capture_output=True, text=True
+              ).stdout.strip()
+              if actual.startswith(target):
+                  print("EXACT MATCH:", commit)
+                  Path("matching-commit.txt").write_text(commit)
+                  break
+          else:
+              raise SystemExit("Exact source version not found")
+          PY
+
+      - name: Report
         run: |
-          echo "Three-way compatibility check passed."
+          cat matching-commit.txt
