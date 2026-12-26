@@ -15,7 +15,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm python3 cpio
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm python3 cpio curl git
 
       - name: Clone exact kernel
         run: |
@@ -61,12 +61,14 @@ jobs:
       - name: Build complete kernel and symbols
         run: |
           cd kernel
-          make LLVM=1 ARCH=x86_64 -j2
+          make LLVM=1 ARCH=x86_64 -j2 KCFLAGS="-Wno-error=implicit-fallthrough"
           test -s Module.symvers
 
       - name: Build ILITEK module
         run: |
-          make -C kernel LLVM=1 ARCH=x86_64 -j2 M=drivers/input/touchscreen modules
+          make -C kernel LLVM=1 ARCH=x86_64 -j2 \
+            KCFLAGS="-Wno-error=implicit-fallthrough" \
+            M="$GITHUB_WORKSPACE/kernel/drivers/input/touchscreen" modules
           test -f kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
 
       - name: Verify stylus support
