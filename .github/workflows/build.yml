@@ -1,7 +1,7 @@
 
 name: Hi10 Max Kernel Patch Check
 
-on:
+"on":
   workflow_dispatch:
 
 jobs:
