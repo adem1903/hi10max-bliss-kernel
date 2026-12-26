@@ -1,1 +1,26 @@
 
+name: Hi10 Max Kernel Patch Check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  patch-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get Zenith kernel
+        run: |
+          git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
+
+      - name: Check kernel driver
+        run: |
+          cd kernel
+          test -f drivers/input/touchscreen/ilitek_ts_i2c.c
+          grep -n "ILITEK_TP_I2C_REPORT_ID" drivers/input/touchscreen/ilitek_ts_i2c.c
+
+      - name: Report source revision
+        run: |
+          cd kernel
+          echo "Kernel source:"
+          git log -1 --format='%H %s'
+          echo "Driver found successfully."
