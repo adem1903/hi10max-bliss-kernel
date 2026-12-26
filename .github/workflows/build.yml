@@ -1,26 +1,39 @@
 
-name: Hi10 Max Kernel Patch Check
+name: Hi10 Max Stylus Patch Test
 
 "on":
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  patch-check:
+  patch-test:
     runs-on: ubuntu-latest
     steps:
       - name: Get Zenith kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Check kernel driver
+      - name: Download official v3 patches
         run: |
-          cd kernel
-          test -f drivers/input/touchscreen/ilitek_ts_i2c.c
-          grep -n "ILITEK_TP_I2C_REPORT_ID" drivers/input/touchscreen/ilitek_ts_i2c.c
+          mkdir patches
+          curl -fL "https://lore.kernel.org/linux-input/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
+          curl -fL "https://lore.kernel.org/linux-input/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
+          curl -fL "https://lore.kernel.org/linux-input/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Report source revision
+      - name: Check and apply patches
         run: |
           cd kernel
-          echo "Kernel source:"
-          git log -1 --format='%H %s'
-          echo "Driver found successfully."
+          git apply --check ../patches/0001.patch
+          git apply --check ../patches/0002.patch
+          git apply --check ../patches/0003.patch
+          git apply ../patches/0001.patch
+          git apply ../patches/0002.patch
+          git apply ../patches/0003.patch
+
+      - name: Verify stylus support
+        run: |
+          cd kernel
+          grep -n "ILITEK_PEN_I2C_REPORT_ID" drivers/input/touchscreen/ilitek_ts_i2c.c
+          git diff --stat
