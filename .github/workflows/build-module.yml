@@ -1,7 +1,7 @@
 
 name: Hi10 Max Stylus Module Build
 
-"on":
+on:
   workflow_dispatch:
 
 permissions:
@@ -20,8 +20,8 @@ jobs:
       - name: Clone exact kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
-          cd kernel
-          test "$(git hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = "0dd632724a003f75eacce758bf84946a727c5861"
+          git -C kernel submodule update --init --depth 1
+          test "$(git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = "0dd632724a003f75eacce758bf84946a727c5861"
 
       - name: Prepare original patch base
         run: |
@@ -40,7 +40,7 @@ jobs:
           curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
           curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Apply stylus patches with 3-way merge
+      - name: Apply stylus patches
         run: |
           for p in 0001.patch 0002.patch 0003.patch; do
             git -C kernel apply --3way --index "$GITHUB_WORKSPACE/patches/$p"
