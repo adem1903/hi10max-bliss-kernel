@@ -1,68 +1,22 @@
 
-name: Hi10 Max Kernel Source Match
+name: Hi10 Max Driver Hash
 
 "on":
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  source-match:
+  inspect:
     runs-on: ubuntu-latest
     steps:
-      - name: Clone Zenith kernel
+      - name: Clone kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
 
-      - name: Download official stylus patch
+      - name: Get driver hash
         run: |
-          mkdir patches
-          curl -fL "https://lore.kernel.org/linux-input/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
-
-      - name: Identify exact driver version
-        run: |
-          echo "=== Zenith driver hash ==="
+          echo "DRIVER HASH:"
           git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c
-          echo "=== Required upstream driver hash ==="
-          grep -m1 '^index ' patches/0001.patch
-          echo "=== Patch metadata ==="
-          sed -n '1,45p' patches/0001.patch
-
-      - name: Find matching file in upstream Linux
-        run: |
-          git clone --filter=blob:none --no-checkout https://github.com/torvalds/linux.git upstream
-          cd upstream
-          git fetch --filter=blob:none origin master
-          git log origin/master --all --format="%H" -- drivers/input/touchscreen/ilitek_ts_i2c.c > ../commits.txt
-          cd ..
-          python3 - <<'PY'
-          import subprocess
-          from pathlib import Path
-
-          target = "3de0fbf8d"
-          commits = Path("commits.txt").read_text().splitlines()
-
-          for commit in commits:
-              result = subprocess.run(
-                  ["git", "-C", "upstream", "show",
-                   f"{commit}:drivers/input/touchscreen/ilitek_ts_i2c.c"],
-                  capture_output=True
-              )
-              if result.returncode:
-                  continue
-              actual = subprocess.run(
-                  ["git", "-C", "upstream", "hash-object", "--stdin"],
-                  input=result.stdout, capture_output=True, text=True
-              ).stdout.strip()
-              if actual.startswith(target):
-                  print("EXACT MATCH:", commit)
-                  Path("matching-commit.txt").write_text(commit)
-                  break
-          else:
-              raise SystemExit("Exact source version not found")
-          PY
-
-      - name: Report
-        run: |
-          cat matching-commit.txt
+          echo "KERNEL COMMIT:"
+          git -C kernel rev-parse HEAD
+          echo "DRIVER VERSION:"
+          grep -n -i "stylus\|pen\|ilitek" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c | head -20
