@@ -10,15 +10,19 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+
     steps:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm python3
 
-      - name: Clone kernel
+      - name: Clone kernel with submodules
         run: |
-          git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
+          git clone --depth 1 --branch 6.18 --recurse-submodules https://github.com/android-generic/kernel-zenith.git kernel
+          test -f kernel/drivers/Kconfig
+          test -f kernel/arch/x86/configs/x86_64_defconfig
+          ls -la kernel/drivers/kernelsu || true
 
       - name: Prepare patch base
         run: |
@@ -29,13 +33,16 @@ jobs:
           test "${HASH:0:9}" = "3de0fbf8d"
           git -C kernel hash-object -w "$RUNNER_TEMP/base-driver.c"
 
-      - name: Apply stylus patches
+      - name: Download stylus patches
         run: |
           mkdir -p patches
           BASE="https://lore-kernel.gnuweeb.org/linux-input"
           curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
           curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
           curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
+
+      - name: Apply stylus patches
+        run: |
           for p in 0001.patch 0002.patch 0003.patch; do
             git -C kernel apply --3way --index "$GITHUB_WORKSPACE/patches/$p"
           done
@@ -43,7 +50,7 @@ jobs:
       - name: Configure kernel
         run: |
           cd kernel
-          make LLVM=1 ARCH=x86_64 defconfig
+          make LLVM=1 ARCH=x86_64 x86_64_defconfig
           scripts/config --enable I2C
           scripts/config --enable INPUT
           scripts/config --module TOUCHSCREEN_ILITEK
@@ -56,12 +63,10 @@ jobs:
           make -C kernel LLVM=1 ARCH=x86_64 -j2 M=drivers/input/touchscreen modules
           test -f kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
 
-      - name: Report compatibility
+      - name: Verify stylus support
         run: |
-          echo "Kernel release:"
-          make -s -C kernel LLVM=1 ARCH=x86_64 kernelrelease
-          echo "Module vermagic:"
-          llvm-objdump -s -j .modinfo kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko | strings | grep vermagic
+          grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
+          git -C kernel diff --cached --check
 
       - name: Upload module
         uses: actions/upload-artifact@v4
