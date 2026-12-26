@@ -17,12 +17,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm python3 cpio
 
-      - name: Clone exact kernel branch
+      - name: Clone exact kernel
         run: |
           git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
           cd kernel
-          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) =' Makefile
           test "$(git hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = "0dd632724a003f75eacce758bf84946a727c5861"
+
+      - name: Prepare original patch base
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/torvalds/linux.git upstream
+          git -C upstream fetch --depth=1 origin 47ceab218c827cd5861bd1615763433a870a2d45
+          git -C upstream show 47ceab218c827cd5861bd1615763433a870a2d45:drivers/input/touchscreen/ilitek_ts_i2c.c > "$RUNNER_TEMP/base-driver.c"
+          HASH=$(git -C kernel hash-object "$RUNNER_TEMP/base-driver.c")
+          test "${HASH:0:9}" = "3de0fbf8d"
+          git -C kernel hash-object -w "$RUNNER_TEMP/base-driver.c"
 
       - name: Download stylus patches
         run: |
@@ -32,36 +40,28 @@ jobs:
           curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
           curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Apply stylus patches
+      - name: Apply stylus patches with 3-way merge
         run: |
           for p in 0001.patch 0002.patch 0003.patch; do
-            git -C kernel apply --check "$GITHUB_WORKSPACE/patches/$p"
-            git -C kernel apply "$GITHUB_WORKSPACE/patches/$p"
+            git -C kernel apply --3way --index "$GITHUB_WORKSPACE/patches/$p"
           done
+          git -C kernel diff --cached --check
 
       - name: Configure kernel
         run: |
           cd kernel
-          if [ -f "$GITHUB_WORKSPACE/kernel.config" ]; then
-            cp "$GITHUB_WORKSPACE/kernel.config" .config
-            make LLVM=1 ARCH=x86_64 olddefconfig
-          else
-            make LLVM=1 ARCH=x86_64 x86_64_defconfig
-            scripts/config --set-str LOCALVERSION "-zen1nth"
-            scripts/config --disable LOCALVERSION_AUTO
-            make LLVM=1 ARCH=x86_64 olddefconfig
-          fi
+          make LLVM=1 ARCH=x86_64 x86_64_defconfig
+          scripts/config --set-str LOCALVERSION "-zen1nth"
+          scripts/config --disable LOCALVERSION_AUTO
           scripts/config --enable I2C
           scripts/config --enable INPUT
           scripts/config --module TOUCHSCREEN_ILITEK
           make LLVM=1 ARCH=x86_64 olddefconfig
-          grep -E '^CONFIG_(I2C|INPUT|TOUCHSCREEN_ILITEK|MODVERSIONS)=' .config
 
       - name: Build complete kernel and symbols
         run: |
           cd kernel
           make LLVM=1 ARCH=x86_64 -j2
-          test -f Module.symvers
           test -s Module.symvers
 
       - name: Build ILITEK module
@@ -69,15 +69,11 @@ jobs:
           make -C kernel LLVM=1 ARCH=x86_64 -j2 M=drivers/input/touchscreen modules
           test -f kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
 
-      - name: Verify module
+      - name: Verify stylus support
         run: |
-          echo "Kernel release:"
-          make -s -C kernel LLVM=1 ARCH=x86_64 kernelrelease
-          echo "Module vermagic:"
-          strings kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko | grep vermagic
-          echo "Stylus support:"
           grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
-          echo "Module size:"
+          make -s -C kernel LLVM=1 ARCH=x86_64 kernelrelease
+          strings kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko | grep vermagic
           ls -lh kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
 
       - name: Upload module
