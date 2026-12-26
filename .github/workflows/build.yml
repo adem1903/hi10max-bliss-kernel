@@ -10,6 +10,7 @@ permissions:
 jobs:
   port:
     runs-on: ubuntu-latest
+
     steps:
       - name: Clone Zenith kernel
         run: |
@@ -37,16 +38,16 @@ jobs:
 
       - name: Verify patch series
         run: |
-          for p in patches/*.patch; do
+          for p in patches/0001.patch patches/0002.patch patches/0003.patch; do
             grep -q '^diff --git ' "$p"
             echo "Verified: $p"
           done
 
       - name: Three-way apply patches
         run: |
-          for p in patches/0001.patch patches/0002.patch patches/0003.patch; do
+          for p in 0001.patch 0002.patch 0003.patch; do
             echo "Applying $p"
-            git -C kernel apply --3way --index "$p"
+            git -C kernel apply --3way --index "$GITHUB_WORKSPACE/patches/$p"
           done
 
       - name: Verify stylus implementation
