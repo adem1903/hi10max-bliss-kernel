@@ -10,17 +10,16 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 360
 
     env:
       ARCH: x86_64
       LLVM: "1"
-      CC: ccache clang
       KBUILD_BUILD_USER: electrikjesus
       KBUILD_BUILD_HOST: HP-Z8-G4-Workstation
 
     steps:
-      - name: Checkout build repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install dependencies
@@ -73,10 +72,8 @@ jobs:
           test "$(git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = \
             "0dd632724a003f75eacce758bf84946a727c5861"
 
-      - name: Install KernelSU source
+      - name: Download KernelSU
         run: |
-          rm -rf kernel/KernelSU
-
           git clone --depth 1 \
             https://github.com/tiann/KernelSU.git \
             kernel/KernelSU
@@ -87,14 +84,12 @@ jobs:
           echo "KernelSU commit:"
           git -C kernel/KernelSU rev-parse HEAD
 
-      - name: Integrate KernelSU into kernel
+      - name: Integrate KernelSU
         run: |
           cd kernel
 
-          if [ ! -L drivers/kernelsu ]; then
-            rm -rf drivers/kernelsu
-            ln -s ../KernelSU/kernel drivers/kernelsu
-          fi
+          rm -f drivers/kernelsu
+          ln -s ../KernelSU/kernel drivers/kernelsu
 
           grep -qF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
             printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
@@ -104,8 +99,9 @@ jobs:
 
           test -f drivers/kernelsu/Kconfig
 
-          grep -n 'kernelsu' drivers/Makefile
-          grep -n 'drivers/kernelsu/Kconfig' drivers/Kconfig
+          grep -q 'config KSU' drivers/kernelsu/Kconfig
+          grep -q 'KSU_X86_PATCH_SYSCALL_DISPATCHER' \
+            drivers/kernelsu/Kconfig
 
       - name: Prepare original ILITEK patch base
         run: |
@@ -164,8 +160,11 @@ jobs:
           scripts/config --enable MODULES
           scripts/config --enable I2C
           scripts/config --enable INPUT
-          scripts/config --module TOUCHSCREEN_ILITEK
 
+          # Build ILITEK directly into the kernel
+          scripts/config --enable TOUCHSCREEN_ILITEK
+
+          # KernelSU
           scripts/config --enable KSU
           scripts/config --enable KSU_X86_PATCH_SYSCALL_DISPATCHER
 
@@ -173,44 +172,47 @@ jobs:
 
           grep -q '^CONFIG_KSU=y' .config
           grep -q '^CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y' .config
-          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=m' .config
+          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=y' .config
 
           echo "Kernel release:"
           make -s LLVM=1 CC="ccache clang" ARCH=x86_64 kernelrelease
 
-      - name: Build complete kernel
+      - name: Build kernel image
         run: |
           cd kernel
+
+          echo "Starting kernel image build..."
+          echo "Available CPU threads: $(nproc)"
 
           make LLVM=1 CC="ccache clang" ARCH=x86_64 \
             -j"$(nproc)" \
             KCFLAGS="-Wno-error=implicit-fallthrough" \
-            bzImage modules
+            bzImage
 
           test -s arch/x86/boot/bzImage
-          test -s Module.symvers
-          test -s drivers/input/touchscreen/ilitek_ts_i2c.ko
 
-      - name: Verify kernel and KernelSU
+          echo "Kernel image build completed."
+
+      - name: Verify kernel
         run: |
           cd kernel
 
           echo "Kernel release:"
           make -s LLVM=1 CC="ccache clang" ARCH=x86_64 kernelrelease
 
-          echo "KernelSU configuration:"
+          echo "KernelSU:"
           grep -E '^CONFIG_KSU' .config
 
-          echo "ILITEK pen support:"
+          echo "ILITEK:"
+          grep '^CONFIG_TOUCHSCREEN_ILITEK=' .config
+
+          echo "Stylus patch:"
           grep -n 'ILITEK_PEN_I2C_REPORT_ID' \
             drivers/input/touchscreen/ilitek_ts_i2c.c
 
-          echo "Kernel image:"
+          echo "Image:"
           file arch/x86/boot/bzImage
           ls -lh arch/x86/boot/bzImage
-
-          echo "ILITEK module:"
-          ls -lh drivers/input/touchscreen/ilitek_ts_i2c.ko
 
           echo "Compiler cache:"
           ccache -s
@@ -221,13 +223,14 @@ jobs:
 
           cp kernel/arch/x86/boot/bzImage output/KERNEL
           cp kernel/.config output/hi10max.config
-          cp kernel/Module.symvers output/Module.symvers
-          cp kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko output/
+
+          git -C kernel rev-parse HEAD > output/kernel-commit.txt
+          git -C kernel/KernelSU rev-parse HEAD > output/kernelsu-commit.txt
 
           cd output
-          sha256sum * > SHA256SUMS.txt
+          sha256sum KERNEL hi10max.config > SHA256SUMS.txt
 
-      - name: Upload build artifacts
+      - name: Upload kernel artifacts
         uses: actions/upload-artifact@v4
         with:
           name: hi10max-kernelsu-hipen-test
