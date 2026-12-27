@@ -72,7 +72,7 @@ jobs:
             exit 1
           fi
 
-          echo "Old KernelSU integration removed."
+          echo "KernelSU integration removed."
 
       - name: Prepare original ILITEK patch base
         run: |
@@ -145,21 +145,27 @@ jobs:
           echo "ILITEK configuration:"
           grep '^CONFIG_TOUCHSCREEN_ILITEK=' .config
 
-      - name: Build kernel modules and symbol table
+      - name: Build kernel and module symbols
         run: |
           cd kernel
+
+          echo "Building kernel prerequisites and modules..."
 
           make LLVM=1 ARCH=x86_64 \
             -j"$(nproc)" \
             KCFLAGS="-Wno-error=implicit-fallthrough" \
-            modules
+            bzImage modules
 
+          test -s vmlinux
           test -s Module.symvers
-          test -s drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+          echo "Kernel symbols generated."
 
       - name: Verify HiPen module
         run: |
           cd kernel
+
+          test -s drivers/input/touchscreen/ilitek_ts_i2c.ko
 
           echo "Kernel release:"
           make -s LLVM=1 ARCH=x86_64 kernelrelease
@@ -178,7 +184,7 @@ jobs:
           echo "Module size:"
           ls -lh drivers/input/touchscreen/ilitek_ts_i2c.ko
 
-      - name: Package module
+      - name: Package module only
         run: |
           mkdir -p output
 
@@ -198,7 +204,7 @@ jobs:
           sha256sum ilitek_ts_i2c.ko hi10max.config \
             > SHA256SUMS.txt
 
-      - name: Upload module
+      - name: Upload module artifact
         uses: actions/upload-artifact@v4
         with:
           name: hi10max-hipen-module-only
