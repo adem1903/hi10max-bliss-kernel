@@ -1,5 +1,5 @@
 
-name: Hi10 Max - KernelSU + HiPen H7
+name: Hi10 Max - HiPen H7 Module Only
 
 on:
   workflow_dispatch:
@@ -28,33 +28,18 @@ jobs:
           sudo apt-get install -y \
             bc bison flex libssl-dev libelf-dev dwarves \
             clang lld llvm python3 cpio curl git make \
-            gcc g++ pahole ccache
-
-      - name: Restore compiler cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ccache
-          key: hi10max-ccache-${{ runner.os }}-${{ hashFiles('config/hi10max.config') }}
-          restore-keys: |
-            hi10max-ccache-${{ runner.os }}-
-
-      - name: Configure compiler cache
-        run: |
-          ccache --version
-          ccache -M 5G
-          ccache -z
-          clang --version
+            gcc g++ pahole
 
       - name: Validate tablet configuration
         run: |
           test -s config/hi10max.config
 
           grep -q '^CONFIG_X86_64=y' config/hi10max.config
-          grep -q '^CONFIG_KPROBES=y' config/hi10max.config
-          grep -q '^CONFIG_EXT4_FS=y' config/hi10max.config
           grep -q '^CONFIG_MODULES=y' config/hi10max.config
-          grep -q '^CONFIG_LOCALVERSION="-zenith"' config/hi10max.config
+          grep -q '^CONFIG_I2C=y' config/hi10max.config
+          grep -q '^CONFIG_INPUT=y' config/hi10max.config
           grep -q '^CONFIG_TOUCHSCREEN_ILITEK=m' config/hi10max.config
+          grep -q '^CONFIG_LOCALVERSION="-zenith"' config/hi10max.config
 
           echo "Tablet configuration validated."
 
@@ -72,36 +57,22 @@ jobs:
           test "$(git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = \
             "0dd632724a003f75eacce758bf84946a727c5861"
 
-      - name: Download KernelSU
-        run: |
-          git clone --depth 1 \
-            https://github.com/tiann/KernelSU.git \
-            kernel/KernelSU
-
-          test -f kernel/KernelSU/kernel/Kconfig
-          test -f kernel/KernelSU/kernel/Makefile
-
-          echo "KernelSU commit:"
-          git -C kernel/KernelSU rev-parse HEAD
-
-      - name: Integrate KernelSU
+      - name: Remove old KernelSU integration
         run: |
           cd kernel
 
-          rm -f drivers/kernelsu
-          ln -s ../KernelSU/kernel drivers/kernelsu
+          sed -i '\|source "drivers/kernelsu/Kconfig"|d' drivers/Kconfig
+          sed -i '\|obj-$(CONFIG_KSU) += kernelsu/|d' drivers/Makefile
 
-          grep -qF 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
-            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          rm -rf KernelSU
+          rm -rf drivers/kernelsu
 
-          grep -qF 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
-            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+          if grep -n 'kernelsu\|CONFIG_KSU' drivers/Kconfig drivers/Makefile; then
+            echo "ERROR: KernelSU references still exist."
+            exit 1
+          fi
 
-          test -f drivers/kernelsu/Kconfig
-
-          grep -q 'config KSU' drivers/kernelsu/Kconfig
-          grep -q 'KSU_X86_PATCH_SYSCALL_DISPATCHER' \
-            drivers/kernelsu/Kconfig
+          echo "Old KernelSU integration removed."
 
       - name: Prepare original ILITEK patch base
         run: |
@@ -146,6 +117,8 @@ jobs:
           grep -q 'ILITEK_PEN_I2C_REPORT_ID' \
             kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
 
+          echo "HiPen patches applied."
+
       - name: Configure tablet kernel
         run: |
           cd kernel
@@ -154,85 +127,80 @@ jobs:
 
           scripts/config --set-str LOCALVERSION "-zenith"
           scripts/config --disable LOCALVERSION_AUTO
+          scripts/config --disable KSU
+          scripts/config --disable KSU_X86_PATCH_SYSCALL_DISPATCHER
 
-          scripts/config --enable KPROBES
-          scripts/config --enable EXT4_FS
-          scripts/config --enable MODULES
-          scripts/config --enable I2C
-          scripts/config --enable INPUT
+          make LLVM=1 ARCH=x86_64 olddefconfig
 
-          # Build ILITEK directly into the kernel
-          scripts/config --enable TOUCHSCREEN_ILITEK
+          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=m' .config
 
-          # KernelSU
-          scripts/config --enable KSU
-          scripts/config --enable KSU_X86_PATCH_SYSCALL_DISPATCHER
-
-          make LLVM=1 CC="ccache clang" ARCH=x86_64 olddefconfig
-
-          grep -q '^CONFIG_KSU=y' .config
-          grep -q '^CONFIG_KSU_X86_PATCH_SYSCALL_DISPATCHER=y' .config
-          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=y' .config
+          if grep -q '^CONFIG_KSU=y' .config; then
+            echo "ERROR: KernelSU is enabled."
+            exit 1
+          fi
 
           echo "Kernel release:"
-          make -s LLVM=1 CC="ccache clang" ARCH=x86_64 kernelrelease
+          make -s LLVM=1 ARCH=x86_64 kernelrelease
 
-      - name: Build kernel image
-        run: |
-          cd kernel
-
-          echo "Starting kernel image build..."
-          echo "Available CPU threads: $(nproc)"
-
-          make LLVM=1 CC="ccache clang" ARCH=x86_64 \
-            -j"$(nproc)" \
-            KCFLAGS="-Wno-error=implicit-fallthrough" \
-            bzImage
-
-          test -s arch/x86/boot/bzImage
-
-          echo "Kernel image build completed."
-
-      - name: Verify kernel
-        run: |
-          cd kernel
-
-          echo "Kernel release:"
-          make -s LLVM=1 CC="ccache clang" ARCH=x86_64 kernelrelease
-
-          echo "KernelSU:"
-          grep -E '^CONFIG_KSU' .config
-
-          echo "ILITEK:"
+          echo "ILITEK configuration:"
           grep '^CONFIG_TOUCHSCREEN_ILITEK=' .config
 
-          echo "Stylus patch:"
+      - name: Build kernel modules and symbol table
+        run: |
+          cd kernel
+
+          make LLVM=1 ARCH=x86_64 \
+            -j"$(nproc)" \
+            KCFLAGS="-Wno-error=implicit-fallthrough" \
+            modules
+
+          test -s Module.symvers
+          test -s drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+      - name: Verify HiPen module
+        run: |
+          cd kernel
+
+          echo "Kernel release:"
+          make -s LLVM=1 ARCH=x86_64 kernelrelease
+
+          echo "Module information:"
+          modinfo drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+          echo "Module vermagic:"
+          modinfo -F vermagic \
+            drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+          echo "Stylus support:"
           grep -n 'ILITEK_PEN_I2C_REPORT_ID' \
             drivers/input/touchscreen/ilitek_ts_i2c.c
 
-          echo "Image:"
-          file arch/x86/boot/bzImage
-          ls -lh arch/x86/boot/bzImage
+          echo "Module size:"
+          ls -lh drivers/input/touchscreen/ilitek_ts_i2c.ko
 
-          echo "Compiler cache:"
-          ccache -s
-
-      - name: Package artifacts
+      - name: Package module
         run: |
           mkdir -p output
 
-          cp kernel/arch/x86/boot/bzImage output/KERNEL
+          cp kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko \
+            output/ilitek_ts_i2c.ko
+
           cp kernel/.config output/hi10max.config
 
-          git -C kernel rev-parse HEAD > output/kernel-commit.txt
-          git -C kernel/KernelSU rev-parse HEAD > output/kernelsu-commit.txt
+          git -C kernel rev-parse HEAD \
+            > output/kernel-commit.txt
+
+          make -s -C kernel LLVM=1 ARCH=x86_64 \
+            kernelrelease > output/kernel-release.txt
 
           cd output
-          sha256sum KERNEL hi10max.config > SHA256SUMS.txt
 
-      - name: Upload kernel artifacts
+          sha256sum ilitek_ts_i2c.ko hi10max.config \
+            > SHA256SUMS.txt
+
+      - name: Upload module
         uses: actions/upload-artifact@v4
         with:
-          name: hi10max-kernelsu-hipen-test
+          name: hi10max-hipen-module-only
           path: output/*
           retention-days: 14
