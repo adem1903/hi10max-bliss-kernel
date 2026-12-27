@@ -1,5 +1,5 @@
 
-name: Hi10 Max Stylus Module Build
+name: Hi10 Max - HiPen H7 Module Only
 
 on:
   workflow_dispatch:
@@ -10,76 +10,174 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      ARCH: x86_64
+      LLVM: "1"
+      KBUILD_BUILD_USER: electrikjesus
+      KBUILD_BUILD_HOST: HP-Z8-G4-Workstation
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison flex libssl-dev libelf-dev dwarves clang lld llvm python3 cpio curl git
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev dwarves \
+            clang lld llvm python3 cpio curl git make \
+            gcc g++ pahole
 
-      - name: Clone exact kernel
+      - name: Validate tablet configuration
         run: |
-          git clone --depth 1 --branch 6.18 https://github.com/android-generic/kernel-zenith.git kernel
-          git -C kernel submodule update --init --depth 1
-          test "$(git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = "0dd632724a003f75eacce758bf84946a727c5861"
+          test -s config/hi10max.config
 
-      - name: Prepare original patch base
+          grep -q '^CONFIG_X86_64=y' config/hi10max.config
+          grep -q '^CONFIG_MODULES=y' config/hi10max.config
+          grep -q '^CONFIG_I2C=y' config/hi10max.config
+          grep -q '^CONFIG_INPUT=y' config/hi10max.config
+          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=m' config/hi10max.config
+          grep -q '^CONFIG_LOCALVERSION="-zenith"' config/hi10max.config
+
+          echo "Tablet config validated."
+
+      - name: Download exact Zenith kernel source
         run: |
-          git clone --filter=blob:none --no-checkout https://github.com/torvalds/linux.git upstream
-          git -C upstream fetch --depth=1 origin 47ceab218c827cd5861bd1615763433a870a2d45
-          git -C upstream show 47ceab218c827cd5861bd1615763433a870a2d45:drivers/input/touchscreen/ilitek_ts_i2c.c > "$RUNNER_TEMP/base-driver.c"
+          git clone --no-checkout \
+            https://github.com/android-generic/kernel-zenith.git kernel
+
+          git -C kernel fetch --depth=1 origin \
+            b16604af529a27265588adc1c0b2d97dae520b51
+
+          git -C kernel checkout --detach \
+            b16604af529a27265588adc1c0b2d97dae520b51
+
+          test "$(git -C kernel hash-object drivers/input/touchscreen/ilitek_ts_i2c.c)" = \
+            "0dd632724a003f75eacce758bf84946a727c5861"
+
+      - name: Prepare original ILITEK patch base
+        run: |
+          git clone --filter=blob:none --no-checkout \
+            https://github.com/torvalds/linux.git upstream
+
+          git -C upstream fetch --depth=1 origin \
+            47ceab218c827cd5861bd1615763433a870a2d45
+
+          git -C upstream show \
+            47ceab218c827cd5861bd1615763433a870a2d45:drivers/input/touchscreen/ilitek_ts_i2c.c \
+            > "$RUNNER_TEMP/base-driver.c"
+
           HASH=$(git -C kernel hash-object "$RUNNER_TEMP/base-driver.c")
           test "${HASH:0:9}" = "3de0fbf8d"
+
           git -C kernel hash-object -w "$RUNNER_TEMP/base-driver.c"
 
-      - name: Download stylus patches
+      - name: Download HiPen patches
         run: |
           mkdir -p patches
-          BASE="https://lore-kernel.gnuweeb.org/linux-input"
-          curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" -o patches/0001.patch
-          curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" -o patches/0002.patch
-          curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" -o patches/0003.patch
 
-      - name: Apply stylus patches
+          BASE="https://lore-kernel.gnuweeb.org/linux-input"
+
+          curl -fL "$BASE/20260723152244.11252-2-kristian@mide.dk/raw" \
+            -o patches/0001.patch
+
+          curl -fL "$BASE/20260723152244.11252-3-kristian@mide.dk/raw" \
+            -o patches/0002.patch
+
+          curl -fL "$BASE/20260723152244.11252-4-kristian@mide.dk/raw" \
+            -o patches/0003.patch
+
+      - name: Apply HiPen patches
         run: |
-          for p in 0001.patch 0002.patch 0003.patch; do
-            git -C kernel apply --3way --index "$GITHUB_WORKSPACE/patches/$p"
+          for p in patches/*.patch; do
+            git -C kernel apply --3way --index "$GITHUB_WORKSPACE/$p"
           done
+
           git -C kernel diff --cached --check
 
-      - name: Configure kernel
+          grep -q 'ILITEK_PEN_I2C_REPORT_ID' \
+            kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
+
+      - name: Configure tablet kernel
         run: |
           cd kernel
-          make LLVM=1 ARCH=x86_64 x86_64_defconfig
-          scripts/config --set-str LOCALVERSION "-zen1nth"
+
+          cp "$GITHUB_WORKSPACE/config/hi10max.config" .config
+
+          scripts/config --set-str LOCALVERSION "-zenith"
           scripts/config --disable LOCALVERSION_AUTO
-          scripts/config --enable I2C
-          scripts/config --enable INPUT
-          scripts/config --module TOUCHSCREEN_ILITEK
+
           make LLVM=1 ARCH=x86_64 olddefconfig
 
-      - name: Build complete kernel and symbols
+          grep -q '^CONFIG_TOUCHSCREEN_ILITEK=m' .config
+
+          echo "Kernel release:"
+          make -s LLVM=1 ARCH=x86_64 kernelrelease
+
+      - name: Build kernel and module symbols
         run: |
           cd kernel
-          make LLVM=1 ARCH=x86_64 -j2 KCFLAGS="-Wno-error=implicit-fallthrough"
+
+          make LLVM=1 ARCH=x86_64 \
+            -j"$(nproc)" \
+            KCFLAGS="-Wno-error=implicit-fallthrough" \
+            bzImage modules
+
           test -s Module.symvers
 
       - name: Build ILITEK module
         run: |
-          make -C kernel LLVM=1 ARCH=x86_64 -j2 \
-            KCFLAGS="-Wno-error=implicit-fallthrough" \
-            M="$GITHUB_WORKSPACE/kernel/drivers/input/touchscreen" modules
-          test -f kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
+          cd kernel
 
-      - name: Verify stylus support
+          make LLVM=1 ARCH=x86_64 \
+            KCFLAGS="-Wno-error=implicit-fallthrough" \
+            M=drivers/input/touchscreen \
+            modules
+
+          test -s drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+      - name: Verify module
         run: |
-          grep -n "ILITEK_PEN_I2C_REPORT_ID" kernel/drivers/input/touchscreen/ilitek_ts_i2c.c
-          make -s -C kernel LLVM=1 ARCH=x86_64 kernelrelease
-          strings kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko | grep vermagic
-          ls -lh kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
+          cd kernel
+
+          echo "Kernel release:"
+          make -s LLVM=1 ARCH=x86_64 kernelrelease
+
+          echo "Module information:"
+          modinfo drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+          echo "Stylus patch:"
+          grep -n 'ILITEK_PEN_I2C_REPORT_ID' \
+            drivers/input/touchscreen/ilitek_ts_i2c.c
+
+          echo "Module vermagic:"
+          modinfo -F vermagic \
+            drivers/input/touchscreen/ilitek_ts_i2c.ko
+
+      - name: Package module
+        run: |
+          mkdir -p output
+
+          cp kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko \
+            output/ilitek_ts_i2c.ko
+
+          cp kernel/.config output/hi10max.config
+
+          git -C kernel rev-parse HEAD > output/kernel-commit.txt
+
+          make -s -C kernel LLVM=1 ARCH=x86_64 \
+            kernelrelease > output/kernel-release.txt
+
+          cd output
+
+          sha256sum ilitek_ts_i2c.ko hi10max.config \
+            > SHA256SUMS.txt
 
       - name: Upload module
         uses: actions/upload-artifact@v4
         with:
-          name: hi10max-ilitek-stylus-module
-          path: kernel/drivers/input/touchscreen/ilitek_ts_i2c.ko
+          name: hi10max-hipen-module-only
+          path: output/*
+          retention-days: 14
